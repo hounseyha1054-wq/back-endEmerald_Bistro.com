@@ -14,7 +14,7 @@ const mongodb = async () => {
       console.error("MongoDB connection error:", err);
     });
 
-    await mongoose.connect(`${process.env.MONGODB_URL}/menu`);
+    await mongoose.connect(process.env.MONGODB_URL, { dbName: "menu" });
   } catch (error) {
     console.error("Failed to connect MongoDB:", error.message);
     process.exit(1);  

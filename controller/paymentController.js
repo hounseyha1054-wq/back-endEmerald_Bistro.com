@@ -153,65 +153,88 @@ const applyPaymentResult = async (transactionId, result) => {
   return order;
 };
 
+const createOrderFromCart = async (body = {}, { payment, getConfig } = {}) => {
+  if (!validCart(body.items)) {
+    return {
+      error: {
+        status: 400,
+        message: "Your cart contains an invalid item or quantity.",
+      },
+    };
+  }
+
+  const config = getConfig ? getConfig() : undefined;
+  const requestedItems = body.items;
+  const products = await Product.find({
+    _id: { $in: requestedItems.map((item) => item.productId) },
+  }).lean();
+  const productsById = new Map(
+    products.map((product) => [String(product._id), product]),
+  );
+
+  if (productsById.size !== requestedItems.length) {
+    return {
+      error: {
+        status: 400,
+        message: "One or more menu items are no longer available.",
+      },
+    };
+  }
+
+  const orderItems = requestedItems.map(({ productId, quantity }) => {
+    const product = productsById.get(productId);
+    return {
+      product: product._id,
+      name: product.name,
+      unitPrice: Number(product.price),
+      quantity,
+    };
+  });
+  const amount = Number(
+    orderItems
+      .reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
+      .toFixed(2),
+  );
+
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return {
+      error: {
+        status: 400,
+        message: "The order total is invalid.",
+      },
+    };
+  }
+
+  const transactionId = newTransactionId();
+  const customer = body.customer || {};
+  const order = await Order.create({
+    transactionId,
+    customer: {
+      id: String(customer.id || ""),
+      name: String(customer.name || ""),
+      email: String(customer.email || ""),
+    },
+    items: orderItems,
+    amount,
+    currency: "USD",
+    ...(payment ? { payment } : {}),
+  });
+
+  return { config, order, orderItems, amount, transactionId, customer };
+};
+
 const createPayment = async (req, res) => {
   try {
-    if (!validCart(req.body.items)) {
-      return res.status(400).json({
-        success: false,
-        message: "Your cart contains an invalid item or quantity.",
-      });
-    }
-
-    const config = payWayConfig(req);
-    const requestedItems = req.body.items;
-    const products = await Product.find({
-      _id: { $in: requestedItems.map((item) => item.productId) },
-    }).lean();
-    const productsById = new Map(
-      products.map((product) => [String(product._id), product]),
-    );
-
-    if (productsById.size !== requestedItems.length) {
-      return res.status(400).json({
-        success: false,
-        message: "One or more menu items are no longer available.",
-      });
-    }
-
-    const orderItems = requestedItems.map(({ productId, quantity }) => {
-      const product = productsById.get(productId);
-      return {
-        product: product._id,
-        name: product.name,
-        unitPrice: Number(product.price),
-        quantity,
-      };
+    const result = await createOrderFromCart(req.body, {
+      getConfig: () => payWayConfig(req),
     });
-    const amount = Number(
-      orderItems
-        .reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
-        .toFixed(2),
-    );
-
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (result.error) {
       return res
-        .status(400)
-        .json({ success: false, message: "The order total is invalid." });
+        .status(result.error.status)
+        .json({ success: false, message: result.error.message });
     }
 
-    const transactionId = newTransactionId();
-    const customer = req.body.customer || {};
-    const order = await Order.create({
-      transactionId,
-      customer: {
-        id: String(customer.id || ""),
-        name: String(customer.name || ""),
-        email: String(customer.email || ""),
-      },
-      items: orderItems,
-      amount,
-      currency: "USD",
-    });
+    const { config, order, orderItems, amount, transactionId, customer } = result;
 
     const { firstname, lastname } = splitName(customer.name);
     const successUrl = `${config.frontendUrl}/payment/success?tran_id=${encodeURIComponent(transactionId)}`;
@@ -346,63 +369,17 @@ const paymentStatus = async (req, res) => {
 
 const createPaymentQr = async (req, res) => {
   try {
-    if (!validCart(req.body.items)) {
-      return res.status(400).json({
-        success: false,
-        message: "Your cart contains an invalid item or quantity.",
-      });
-    }
-
-    const config = payWayConfig(req);
-    const requestedItems = req.body.items;
-    const products = await Product.find({
-      _id: { $in: requestedItems.map((item) => item.productId) },
-    }).lean();
-    const productsById = new Map(
-      products.map((product) => [String(product._id), product]),
-    );
-
-    if (productsById.size !== requestedItems.length) {
-      return res.status(400).json({
-        success: false,
-        message: "One or more menu items are no longer available.",
-      });
-    }
-
-    const orderItems = requestedItems.map(({ productId, quantity }) => {
-      const product = productsById.get(productId);
-      return {
-        product: product._id,
-        name: product.name,
-        unitPrice: Number(product.price),
-        quantity,
-      };
+    const result = await createOrderFromCart(req.body, {
+      getConfig: () => payWayConfig(req),
+      payment: { type: "khqr", status: "KHQR_PENDING" },
     });
-    const amount = Number(
-      orderItems
-        .reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
-        .toFixed(2),
-    );
-
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (result.error) {
       return res
-        .status(400)
-        .json({ success: false, message: "The order total is invalid." });
+        .status(result.error.status)
+        .json({ success: false, message: result.error.message });
     }
 
-    const transactionId = newTransactionId();
-    const customer = req.body.customer || {};
-    const order = await Order.create({
-      transactionId,
-      customer: {
-        id: String(customer.id || ""),
-        name: String(customer.name || ""),
-        email: String(customer.email || ""),
-      },
-      items: orderItems,
-      amount,
-      currency: "USD",
-    });
+    const { config, order, orderItems, amount, transactionId, customer } = result;
 
     const { firstname, lastname } = splitName(customer.name);
 
@@ -506,4 +483,30 @@ const createPaymentQr = async (req, res) => {
   }
 };
 
-export { createPayment, paymentCallback, paymentStatus, createPaymentQr };
+const createCashPayment = async (req, res) => {
+  try {
+    const result = await createOrderFromCart(req.body, {
+      payment: { type: "cash", status: "CASH_PENDING" },
+    });
+    if (result.error) {
+      return res
+        .status(result.error.status)
+        .json({ success: false, message: result.error.message });
+    }
+
+    return res.status(201).json({
+      success: true,
+      paymentMethod: "cash",
+      transactionId: result.transactionId,
+      amount: result.amount,
+    });
+  } catch (error) {
+    console.error("Unable to create cash order:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to place cash order. Please try again.",
+    });
+  }
+};
+
+export { createPayment, paymentCallback, paymentStatus, createPaymentQr, createCashPayment };
